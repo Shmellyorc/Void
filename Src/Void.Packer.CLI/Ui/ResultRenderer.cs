@@ -1,148 +1,88 @@
 namespace Void.Packer.CLI.UI;
 
-public static class ResultRenderer
+internal static class ResultRenderer
 {
-    public static void ShowBuildResult(
-        PackResult result, 
-        string outputPath, 
-        List<string> outputFiles,
-        List<Exception> errors,
-        ProgressData progress)
+    internal static bool TryShowAssetTree(string packName, IEnumerable<string> paths, CancellationToken token)
     {
-        var elapsed = DateTime.Now - progress.StartTime;
+        int levelsThatFit = (AnsiConsole.Profile.Width - 2) / 4;
+        var tree = new Tree(new Text(Terminal.Plain(packName), new Style(decoration: Decoration.Bold)));
+        var folders = new Dictionary<string, TreeNode>(StringComparer.Ordinal);
+        var folderStyle = new Style(Color.Blue);
+        foreach (string path in paths)
+        {
+            token.ThrowIfCancellationRequested();
+            if (path.Count(character => character == '/') >= levelsThatFit)
+                return false;
 
+            IHasTreeNodes parent = tree;
+            int start = 0;
+            int separator;
+            while ((separator = path.IndexOf('/', start)) >= 0)
+            {
+                string folderPath = path[..separator];
+                if (!folders.TryGetValue(folderPath, out var folder))
+                {
+                    string label = Terminal.Plain(path[start..(separator + 1)]);
+                    folder = parent.AddNode(new Text(label, folderStyle));
+                    folders.Add(folderPath, folder);
+                }
+                parent = folder;
+                start = separator + 1;
+            }
+
+            parent.AddNode(new Text(Terminal.Plain(path[start..])));
+        }
+
+        AnsiConsole.Write(tree);
+        AnsiConsole.WriteLine();
+        return true;
+    }
+
+    internal static void ShowBuildResult(int fileCount, int packCount, long originalSize, long packedSize,
+        string outputPath, IReadOnlyList<string> outputFiles, TimeSpan elapsed)
+    {
         var grid = new Grid();
         grid.AddColumn();
         grid.AddColumn();
-
-        // Header
         grid.AddRow(new Text("✅ Pack complete!", new Style(Color.Green, decoration: Decoration.Bold)));
-
-        // Stats
-        grid.AddRow("  📁 Files", $"{result.TotalFilesPacked}");
-        grid.AddRow("  📦 Packs", $"{result.Packs.Count}");
-        grid.AddRow("  💾 Original", FormatSize(result.TotalOriginalSize));
-        grid.AddRow("  📦 Packed", FormatSize(result.TotalPackedSize));
-        grid.AddRow("  🔥 Compression", $"{result.CompressionRatio * 100:F1}% saved");
-        grid.AddRow("  ⏱ Time", FormatTime(elapsed));
-
-        if (errors.Count > 0)
+        grid.AddRow("  📁 Files", $"{fileCount}");
+        grid.AddRow("  📦 Packs", $"{packCount}");
+        grid.AddRow("  💾 Original", FormatSize(originalSize));
+        grid.AddRow("  💾 Packed", FormatSize(packedSize));
+        if (originalSize > 0)
         {
-            grid.AddRow("  ⚠️ Errors", $"[red]{errors.Count}[/] files failed");
+            double change = 100.0 * (packedSize - originalSize) / originalSize;
+            string difference = change > 0 ? $"{change:F1}% larger" : $"{-change:F1}% saved";
+            grid.AddRow("  🔥 Compression", difference);
         }
-
-        // Output files
+        grid.AddRow("  ⏱ Time", FormatTime(elapsed));
         grid.AddRow("");
         grid.AddRow("  [bold]Output files:[/]", "");
-        foreach (var file in outputFiles)
+        foreach (string path in outputFiles)
         {
-            var fileName = Path.GetFileName(file);
-            var fileSize = new System.IO.FileInfo(file).Length;
-            var isKey = fileName.EndsWith(".key");
-            var icon = isKey ? "🔑" : "📦";
-            grid.AddRow($"    {icon} {fileName}", FormatSize(fileSize));
+            string icon = Path.GetExtension(path) == ".key" ? "🔑" : "📦";
+            grid.AddRow($"    {icon} {Terminal.Escape(Path.GetFileName(path))}",
+                FormatSize(new System.IO.FileInfo(path).Length));
         }
-
-        // Footer
         grid.AddRow("");
-        grid.AddRow("  📂 Output", outputPath);
-
-        AnsiConsole.Clear();
-        AnsiConsole.Write(grid);
-        AnsiConsole.MarkupLine($"\n[grey]Press any key to exit...[/]");
-    }
-
-    public static void ShowExtractResult(UnpackResult result, string outputPath, TimeSpan elapsed)
-    {
-        var grid = new Grid();
-        grid.AddColumn();
-        grid.AddColumn();
-
-        grid.AddRow(new Text("✅ Extract complete!", new Style(Color.Green, decoration: Decoration.Bold)));
-        grid.AddRow("  📁 Files extracted", $"{result.Files.Count}");
-        
-        var totalSize = result.Files.Sum(f => f.Data?.Length ?? 0);
-        grid.AddRow("  💾 Total size", FormatSize(totalSize));
-        grid.AddRow("  ⏱ Time", FormatTime(elapsed));
-        grid.AddRow("");
-        grid.AddRow("  📂 Output", outputPath);
-
-        AnsiConsole.Clear();
-        AnsiConsole.Write(grid);
-    }
-
-    public static void ShowVerifyResult(bool valid, int totalFiles, int corruptedFiles, TimeSpan elapsed)
-    {
-        var grid = new Grid();
-        grid.AddColumn();
-        grid.AddColumn();
-
-        var status = valid ? "✅ PASSED" : "❌ FAILED";
-        var color = valid ? Color.Green : Color.Red;
-        grid.AddRow(new Text($"Verification complete: {status}", new Style(color, decoration: Decoration.Bold)));
-        grid.AddRow("  📁 Total files", $"{totalFiles}");
-        grid.AddRow("  ✅ Valid files", $"{totalFiles - corruptedFiles}");
-        grid.AddRow("  ❌ Corrupted files", $"{corruptedFiles}");
-        grid.AddRow("  ⏱ Time", FormatTime(elapsed));
-
-        AnsiConsole.Clear();
-        AnsiConsole.Write(grid);
-    }
-
-    public static void ShowListResult(List<string> files, bool detailed, byte[] packData, byte[] key = null)
-    {
-        var grid = new Grid();
-        grid.AddColumn();
-        grid.AddColumn();
-        grid.AddColumn();
-        grid.AddColumn();
-
-        if (detailed)
-        {
-            grid.AddRow("[bold]Path[/]", "[bold]Size[/]", "[bold]Compressed[/]", "[bold]CRC32[/]");
-            
-            using var reader = new SolidPackReader(packData, key);
-            foreach (var path in files)
-            {
-                var info = reader.GetFileInfo(path);
-                grid.AddRow(
-                    path,
-                    FormatSize(info.UncompressedSize),
-                    info.IsCompressed ? "✓" : "—",
-                    $"{info.CRC32:X8}"
-                );
-            }
-        }
-        else
-        {
-            grid.AddRow("[bold]Path[/]");
-            foreach (var path in files)
-            {
-                grid.AddRow(path);
-            }
-        }
-
-        grid.AddRow("");
-        grid.AddRow($"Total: {files.Count} files");
-
-        AnsiConsole.Clear();
+        grid.AddRow("  📂 Output", Terminal.Escape(outputPath));
         AnsiConsole.Write(grid);
     }
 
     private static string FormatSize(long bytes)
     {
         string[] sizes = ["B", "KB", "MB", "GB", "TB"];
-        double len = bytes;
-        int order = 0;
-        while (len >= 1024 && order < sizes.Length - 1)
+        double size = bytes;
+        int unit = 0;
+        while (size >= 1024 && unit < sizes.Length - 1)
         {
-            order++;
-            len /= 1024;
+            unit++;
+            size /= 1024;
         }
-        return $"{len:0.##} {sizes[order]}";
+        return $"{size:0.##} {sizes[unit]}";
     }
 
-    private static string FormatTime(TimeSpan time)
+    internal static string FormatTime(TimeSpan time)
     {
         if (time.TotalHours >= 1)
             return $"{time:hh\\:mm\\:ss}";

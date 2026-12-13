@@ -4,103 +4,29 @@ namespace Void.Packer.Encryption;
 
 internal static class AesGcmEncryptor
 {
-    private const int KeySize = 32;     // 256-bit
-    private const int NonceSize = 12;   // 96-bit for GCM
-    private const int TagSize = 16;     // 128-bit authentication tag
+    internal const int KeySize = 32;
+    internal const int TagSize = 16;
 
-    public static byte[] GenerateKey()
+    public static byte[] GenerateKey() => RandomNumberGenerator.GetBytes(KeySize);
+
+    public static byte[] GenerateNonce() => RandomNumberGenerator.GetBytes(PackConstants.NonceSize);
+
+    internal static void Encrypt(AesGcm aes, ReadOnlySpan<byte> data, ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData, Span<byte> destination)
     {
-        byte[] key = new byte[KeySize];
-        RandomNumberGenerator.Fill(key);
-        return key;
+        aes.Encrypt(nonce, data, destination[..data.Length], destination[data.Length..], associatedData);
     }
 
-    public static byte[] GenerateNonce()
+    public static byte[] Decrypt(ReadOnlySpan<byte> encryptedData, ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData)
     {
-        byte[] nonce = new byte[NonceSize];
-        RandomNumberGenerator.Fill(nonce);
-        return nonce;
-    }
+        if (encryptedData.Length < TagSize)
+            throw new CryptographicException("The authentication tag is missing.");
 
-    public static byte[] Encrypt(ReadOnlySpan<byte> data, ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> associatedData = default)
-    {
-        if (data.Length == 0)
-            return Array.Empty<byte>();
-
-        if (key.Length != KeySize)
-            throw new ArgumentException($"Key must be {KeySize} bytes", nameof(key));
-        if (nonce.Length != NonceSize)
-            throw new ArgumentException($"Nonce must be {NonceSize} bytes", nameof(nonce));
-
-        using var aes = new AesGcm(key.ToArray(), TagSize);
-        byte[] cipherText = new byte[data.Length];
-        byte[] tag = new byte[TagSize];
-
-        aes.Encrypt(nonce.ToArray(), data.ToArray(), cipherText, tag, associatedData.ToArray());
-
-        // Combine ciphertext + tag
-        byte[] result = new byte[cipherText.Length + TagSize];
-        Buffer.BlockCopy(cipherText, 0, result, 0, cipherText.Length);
-        Buffer.BlockCopy(tag, 0, result, cipherText.Length, TagSize);
-
-        return result;
-    }
-
-    public static byte[] Decrypt(ReadOnlySpan<byte> encryptedData, ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> associatedData = default)
-    {
-        if (encryptedData.Length <= TagSize)
-            throw new ArgumentException("Invalid encrypted data");
-        if (key.Length != KeySize)
-            throw new ArgumentException($"Key must be {KeySize} bytes", nameof(key));
-        if (nonce.Length != NonceSize)
-            throw new ArgumentException($"Nonce must be {NonceSize} bytes", nameof(nonce));
-
-        int cipherTextLength = encryptedData.Length - TagSize;
-        byte[] cipherText = new byte[cipherTextLength];
-        byte[] tag = new byte[TagSize];
-
-        Buffer.BlockCopy(encryptedData.ToArray(), 0, cipherText, 0, cipherTextLength);
-        Buffer.BlockCopy(encryptedData.ToArray(), cipherTextLength, tag, 0, TagSize);
-
-        byte[] plaintext;
-        try
-        {
-            using var aes = new AesGcm(key.ToArray(), TagSize);
-            plaintext = new byte[cipherTextLength];
-            aes.Decrypt(nonce.ToArray(), cipherText, tag, plaintext, associatedData.ToArray());
-        }
-        catch (Exception ex)
-        {
-            throw new CryptographicException($"Decryption failed: {ex.Message}", ex);
-        }
-
+        int length = encryptedData.Length - TagSize;
+        byte[] plaintext = new byte[length];
+        using var aes = new AesGcm(key, TagSize);
+        aes.Decrypt(nonce, encryptedData[..length], encryptedData[length..], plaintext, associatedData);
         return plaintext;
-    }
-
-    public static bool VerifyTag(byte[] encryptedData, byte[] key, byte[] nonce, byte[] associatedData = null)
-    {
-        try
-        {
-            // Try to decrypt - if it throws, tag is wrong
-            Decrypt(encryptedData, key, nonce, associatedData);
-            return true;
-        }
-        catch (CryptographicException)
-        {
-            return false;
-        }
-    }
-
-    public static bool Verify(ReadOnlySpan<byte> encryptedData, ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> associatedData = default)
-    {
-        try
-        {
-            Decrypt(encryptedData, key, nonce, associatedData);
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
     }
 }

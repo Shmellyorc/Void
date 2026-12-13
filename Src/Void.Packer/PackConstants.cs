@@ -88,12 +88,16 @@ internal static class PackConstants
     // Magic bytes
     public static readonly byte[] MagicBytes = Encoding.UTF8.GetBytes("SPAC");
 
-    public const ushort CurrentVersion = 2;
+    public const ushort LegacyVersion = 2;
+    public const ushort CurrentVersion = 3;
+    public const int MaxHeaderSize = 64 * 1024 * 1024;
 
     // Bootstrap flag bits
     public const byte FlagHeaderEncrypted = 0x01;
     public const byte FlagHeaderCompressed = 0x02;
     public const byte FlagChunked = 0x04;                       // NEW: chunked encryption mode
+    public const byte FlagCaseSensitive = 0x08;
+    public const byte FlagNonAdaptive = 0x10;
 
     // File entry flag bits
     public const byte FlagFileEncrypted = 0x01;

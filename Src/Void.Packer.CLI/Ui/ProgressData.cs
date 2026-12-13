@@ -1,3 +1,5 @@
+using Spectre.Console.Rendering;
+
 namespace Void.Packer.CLI.UI;
 
 public class ProgressData
@@ -12,68 +14,60 @@ public class ProgressData
 
 public static class ProgressRenderer
 {
-    public static void Render(ProgressData data)
+    internal static void Run(int count, string phase, Action<Action<string, bool>> action, string unit = "files")
     {
-        var progress = data.TotalFiles > 0 
-            ? (double)data.CompletedFiles / data.TotalFiles 
-            : 0;
-
-        var elapsed = DateTime.Now - data.StartTime;
-        var estimatedTotal = data.CompletedFiles > 0 
-            ? elapsed.TotalSeconds / data.CompletedFiles * data.TotalFiles 
-            : 0;
-        var remaining = TimeSpan.FromSeconds(Math.Max(0, estimatedTotal - elapsed.TotalSeconds));
-
-        // Build the progress bar
-        var bar = new ProgressBar(progress)
-            .SetColor(Color.Green)
-            .SetRemainingColor(Color.Grey);
-
-        // Create the status line
-        var status = $"[bold blue]▶[/] Processing: [bold]{data.CurrentFile}[/]";
-        if (data.CurrentFileSize > 0)
-            status += $" [grey]({FormatSize(data.CurrentFileSize)})[/]";
-
-        // Create the stats line
-        var stats = $"📁 {data.CompletedFiles}/{data.TotalFiles} files  |  ⏱ {FormatTime(elapsed)}";
-        if (data.CompletedFiles > 5) // Only show ETA after enough data
-            stats += $"  |  ⏳ {FormatTime(remaining)}";
-
-        // Render
-        // AnsiConsole.Clear();
-        AnsiConsole.MarkupLine($"\n{bar}");
-        AnsiConsole.MarkupLine($"  {status}");
-        AnsiConsole.MarkupLine($"  [grey]{stats}[/]\n");
-    }
-
-    private static string FormatSize(long bytes)
-    {
-        string[] sizes = ["B", "KB", "MB", "GB", "TB"];
-        double len = bytes;
-        int order = 0;
-        while (len >= 1024 && order < sizes.Length - 1)
+        if (Console.IsOutputRedirected || !AnsiConsole.Profile.Capabilities.Interactive ||
+            !AnsiConsole.Profile.Capabilities.Ansi)
         {
-            order++;
-            len /= 1024;
+            AnsiConsole.WriteLine($"{phase} {count} {unit}");
+            action((_, _) => { });
+            return;
         }
-        return $"{len:0.##} {sizes[order]}";
+
+        var data = new ProgressData { TotalFiles = count, CurrentFile = phase, StartTime = DateTime.UtcNow };
+        AnsiConsole.Live(CreateView(data, unit)).AutoClear(false).Start(context =>
+        {
+            action((description, completed) =>
+            {
+                data.CurrentFile = description;
+                if (completed)
+                    data.CompletedFiles++;
+                context.UpdateTarget(CreateView(data, unit));
+                context.Refresh();
+            });
+        });
     }
 
-    private static string FormatTime(TimeSpan time)
+    public static void Render(ProgressData data) => AnsiConsole.Write(CreateView(data, "files"));
+
+    private static IRenderable CreateView(ProgressData data, string unit)
     {
-        if (time.TotalHours >= 1)
-            return $"{time:hh\\:mm\\:ss}";
-        if (time.TotalMinutes >= 1)
-            return $"{time:mm\\:ss}";
-        return $"{time:ss\\s}";
+        double progress = data.TotalFiles > 0 ? (double)data.CompletedFiles / data.TotalFiles : 0;
+        TimeSpan elapsed = DateTime.UtcNow - data.StartTime.ToUniversalTime();
+        int width = AnsiConsole.Profile.Width;
+        int barWidth = Math.Clamp(width - 9, 1, 50);
+        var bar = new ProgressBar(progress).SetColor(Color.Green).SetRemainingColor(Color.Grey);
+        string file = Terminal.Shorten(Terminal.Plain(data.CurrentFile), Math.Max(1, width - 18));
+        string status = $"[bold blue]▶[/] Processing: [bold]{Terminal.Escape(file)}[/]";
+        string stats = $"📁 {data.CompletedFiles}/{data.TotalFiles} {unit}  |  ⏱ {ResultRenderer.FormatTime(elapsed)}";
+        if (data.CompletedFiles > 5 && data.CompletedFiles < data.TotalFiles && width >= 56)
+        {
+            TimeSpan remaining = TimeSpan.FromSeconds(
+                Math.Max(0, elapsed.TotalSeconds / data.CompletedFiles * data.TotalFiles - elapsed.TotalSeconds));
+            stats += $"  |  ⏳ {ResultRenderer.FormatTime(remaining)}";
+        }
+
+        var rows = new Rows(
+            new Markup(bar.Format(barWidth)),
+            new Markup(status),
+            new Markup($"[grey]{stats}[/]"));
+        return new Padder(rows, new Padding(0, 0, 2, 0)) { Expand = true };
     }
 }
 
-// Simple progress bar implementation for Spectre.Console
 public class ProgressBar
 {
     private readonly double _progress;
-    private readonly int _width = 50;
     private readonly Color _color;
     private readonly Color _remainingColor;
 
@@ -87,16 +81,13 @@ public class ProgressBar
     public ProgressBar SetColor(Color color) => new(_progress, color, _remainingColor);
     public ProgressBar SetRemainingColor(Color color) => new(_progress, _color, color);
 
-    public override string ToString()
+    public override string ToString() => Format(50);
+
+    internal string Format(int width)
     {
-        var filled = (int)(_progress * _width);
-        var empty = _width - filled;
-
-        var filledBar = new string('█', filled);
-        var emptyBar = new string('░', empty);
-
-        var percent = (_progress * 100).ToString("F0");
-
-        return $"[{_color}]{filledBar}[/][{_remainingColor}]{emptyBar}[/] {percent}%";
+        int filled = (int)(_progress * width);
+        string filledBar = new('█', filled);
+        string emptyBar = new('░', width - filled);
+        return $"[{_color}]{filledBar}[/][{_remainingColor}]{emptyBar}[/] {_progress * 100:F0}%";
     }
 }

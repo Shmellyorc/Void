@@ -67,11 +67,12 @@ public static unsafe class Crc32
     /// </summary>
     /// <param name="data">The data to compute the checksum for.</param>
     /// <returns>The CRC32 checksum as a 32-bit unsigned integer.</returns>
-    public static uint Compute(ReadOnlySpan<byte> data)
+    public static uint Compute(ReadOnlySpan<byte> data) => ~Append(uint.MaxValue, data);
+
+    internal static uint Append(uint crc, ReadOnlySpan<byte> data)
     {
         fixed (byte* ptr = data)
         {
-            uint crc = 0xFFFFFFFF;
             byte* current = ptr;
             byte* end = ptr + data.Length;
             var table = Table;
@@ -82,7 +83,7 @@ public static unsafe class Crc32
                 current++;
             }
 
-            return ~crc;
+            return crc;
         }
     }
 }

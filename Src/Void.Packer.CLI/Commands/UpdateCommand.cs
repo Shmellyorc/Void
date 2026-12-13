@@ -12,10 +12,13 @@ public class UpdateCommand
     [Option('r', "remove", HelpText = "Files to remove (can specify multiple)")]
     public IEnumerable<string> RemovePaths { get; set; }
 
-    [Option("key", HelpText = "Key file (required if encrypted)")]
+    [Option("key", HelpText = "Key file. Defaults to the matching .key file next to the pack.")]
     public string KeyPath { get; set; }
 
-    [Option('o', "output", HelpText = "Output path for updated pack (default: overwrite)")]
+    [Option('c', "content", HelpText = "Content root for the virtual paths of added files.")]
+    public string ContentPath { get; set; }
+
+    [Option('o', "output", HelpText = "New output path for the updated pack (default: <name>.updated.pack).")]
     public string OutputPath { get; set; }
 
     [Option('v', "verbose", Default = false, HelpText = "Verbose output")]

@@ -6,7 +6,7 @@ public class ListCommand
     [Option("pack", Required = true, HelpText = "Pack file to list")]
     public string PackPath { get; set; }
 
-    [Option("key", HelpText = "Key file (required if encrypted)")]
+    [Option("key", HelpText = "Key file. Defaults to the matching .key file next to the pack.")]
     public string KeyPath { get; set; }
 
     [Option("detailed", Default = false, HelpText = "Show detailed info (size, compression, CRC)")]

@@ -1,90 +1,43 @@
 namespace Void.Packer.CLI.Services;
 
-public class PackService
+internal static class PackService
 {
-    public PackResult Build(IEnumerable<PackFile> files, PackOptions options)
+    internal static List<(string VirtualPath, string FullPath)> ScanFiles(string root, string output,
+        IEnumerable<string> includes, IEnumerable<string> excludes, CancellationToken token)
     {
-        return Packer.Pack(files, options);
-    }
+        var include = CompilePatterns(includes);
+        var exclude = CompilePatterns(excludes);
+        var nestedOutput = FilePaths.IsWithin(root, output);
+        var result = new List<(string VirtualPath, string FullPath)>();
 
-    public UnpackResult Extract(byte[] packData, byte[] key = null)
-    {
-        return Packer.Unpack(packData, key);
-    }
-
-    public bool Verify(byte[] packData, byte[] key = null)
-    {
-        return Packer.Verify(packData, key);
-    }
-
-    public List<string> ListFiles(byte[] packData, byte[] key = null)
-    {
-        return Packer.ListFiles(packData, key);
-    }
-
-    public UpdateResult Update(
-        byte[] existingPackData,
-        IEnumerable<PackFile> filesToAdd,
-        IEnumerable<string> filesToRemove = null,
-        byte[] key = null,
-        PackOptions options = null)
-    {
-        return Packer.Update(existingPackData, filesToAdd, filesToRemove, key, options);
-    }
-
-    public List<(string VirtualPath, string FullPath)> ScanFiles(
-        string contentRoot,
-        IEnumerable<string> includePatterns,
-        IEnumerable<string> excludePatterns)
-    {
-        var result = new List<(string, string)>();
-
-        // Default include if none specified
-        if (!includePatterns.Any())
-            includePatterns = new[] { "**/*.*" };
-
-        // Get all files
-        var allFiles = Directory.GetFiles(contentRoot, "*", SearchOption.AllDirectories);
-
-        foreach (var fullPath in allFiles)
+        var enumeration = new EnumerationOptions
         {
-            string virtualPath = Path.GetRelativePath(contentRoot, fullPath)
-                .Replace('\\', '/');
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            IgnoreInaccessible = false
+        };
 
-            // Check includes
-            bool included = false;
-            foreach (var pattern in includePatterns)
-            {
-                if (GlobMatcher.Match(virtualPath, pattern))
-                {
-                    included = true;
-                    break;
-                }
-            }
-
-            if (!included)
+        foreach (string path in Directory.EnumerateFiles(root, "*", enumeration))
+        {
+            token.ThrowIfCancellationRequested();
+            if (nestedOutput && FilePaths.IsWithin(output, path))
+                continue;
+            string extension = Path.GetExtension(path);
+            if (extension.Equals(".key", StringComparison.OrdinalIgnoreCase) ||
+                extension.Equals(".pack", StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            // Check excludes
-            if (excludePatterns != null)
-            {
-                bool excluded = false;
-                foreach (var pattern in excludePatterns)
-                {
-                    if (GlobMatcher.Match(virtualPath, pattern))
-                    {
-                        excluded = true;
-                        break;
-                    }
-                }
-
-                if (excluded)
-                    continue;
-            }
-
-            result.Add((virtualPath, fullPath));
+            string virtualPath = Path.GetRelativePath(root, path).Replace('\\', '/');
+            if ((include.Length == 0 || include.Any(pattern => pattern.IsMatch(virtualPath))) &&
+                !exclude.Any(pattern => pattern.IsMatch(virtualPath)))
+                result.Add((virtualPath, path));
         }
+
+        result.Sort((left, right) => StringComparer.Ordinal.Compare(left.VirtualPath, right.VirtualPath));
 
         return result;
     }
+
+    private static Glob[] CompilePatterns(IEnumerable<string> patterns)
+        => (patterns ?? []).Select(pattern => Glob.Parse(pattern)).ToArray();
 }

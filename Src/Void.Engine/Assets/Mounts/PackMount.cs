@@ -126,13 +126,12 @@ public sealed class PackMount : IMount, IDisposable
 
         var normalized = FileHelper.Normalize(virtualPath);
 
+        string originalPath;
         lock (_cacheLock)
-        {
-            if (_pathCache.TryGetValue(normalized, out var originalPath))
-            {
-                return _reader.ReadFile(originalPath);
-            }
-        }
+            _pathCache.TryGetValue(normalized, out originalPath);
+
+        if (originalPath != null)
+            return _reader.ReadFile(originalPath);
 
         if (_reader.FileExists(normalized))
         {

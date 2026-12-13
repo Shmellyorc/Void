@@ -28,28 +28,20 @@ public enum CompressionAlgorithm : byte
 
 internal static class AdaptiveCompressor
 {
-    public static (byte[] Data, bool Compressed) Compress(ReadOnlySpan<byte> data, CompressionAlgorithm algorithm, int level = 6)
+    public static (byte[] Data, bool Compressed) Compress(byte[] data, CompressionAlgorithm algorithm, int level = 6)
     {
         if (data.Length == 0)
             return (Array.Empty<byte>(), false);
 
         if (data.Length < 128)
-            return (data.ToArray(), false);
+            return (data, false);
 
         byte[] compressed = CompressInternal(data, algorithm, level);
 
         if (compressed.Length < data.Length)
             return (compressed, true);
 
-        return (data.ToArray(), false);
-    }
-
-    public static byte[] Decompress(ReadOnlySpan<byte> data, int uncompressedSize, CompressionAlgorithm algorithm)
-    {
-        if (algorithm == CompressionAlgorithm.None)
-            return data.ToArray();
-
-        return DecompressInternal(data, uncompressedSize, algorithm);
+        return (data, false);
     }
 
     private static byte[] CompressInternal(ReadOnlySpan<byte> data, CompressionAlgorithm algorithm, int level)
@@ -86,34 +78,11 @@ internal static class AdaptiveCompressor
         throw new NotSupportedException($"Compression algorithm {algorithm} not supported.");
     }
 
-    private static byte[] DecompressInternal(ReadOnlySpan<byte> data, int uncompressedSize, CompressionAlgorithm algorithm)
-    {
-        var result = new byte[uncompressedSize];
-
-        using var inputStream = new MemoryStream(data.ToArray());
-
-        Stream decompressionStream = algorithm switch
+    internal static Stream OpenDecompressor(Stream input, CompressionAlgorithm algorithm)
+        => algorithm switch
         {
-            CompressionAlgorithm.Deflate => new DeflateStream(inputStream, CompressionMode.Decompress),
-            CompressionAlgorithm.Brotli => new BrotliStream(inputStream, CompressionMode.Decompress),
+            CompressionAlgorithm.Deflate => new DeflateStream(input, CompressionMode.Decompress),
+            CompressionAlgorithm.Brotli => new BrotliStream(input, CompressionMode.Decompress),
             _ => throw new NotSupportedException($"Compression algorithm {algorithm} not supported.")
         };
-
-        using (decompressionStream)
-        {
-            int totalBytesRead = 0;
-            while (totalBytesRead < uncompressedSize)
-            {
-                int bytesRead = decompressionStream.Read(result, totalBytesRead, uncompressedSize - totalBytesRead);
-                if (bytesRead == 0)
-                    break;
-                totalBytesRead += bytesRead;
-            }
-
-            if (totalBytesRead != uncompressedSize)
-                throw new InvalidDataException($"Decompressed size mismatch. Expected {uncompressedSize}, got {totalBytesRead}");
-        }
-
-        return result;
-    }
 }

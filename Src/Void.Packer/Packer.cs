@@ -88,18 +88,32 @@ public static class Packer
     public static PackResult Pack(IEnumerable<PackFile> files, PackOptions options = null)
     {
         options ??= new PackOptions();
+        ArgumentNullException.ThrowIfNull(files);
+        int maxFiles = options.MaxFilesPerPack;
+        if (maxFiles == 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "MaxFilesPerPack must be positive.");
+
         var fileList = files.ToList();
 
         if (fileList.Count == 0)
             throw new ArgumentException("No files to pack", nameof(files));
 
-        var groups = SplitIntoGroups(fileList, options.MaxFilesPerPack);
+        var paths = new HashSet<string>(options.CaseSensitive ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
         var result = new PackResult();
+        result.FileToPackMap = new Dictionary<string, int>(paths.Comparer);
 
-        foreach (var group in groups)
+        for (int start = 0; start < fileList.Count;)
         {
+            int count = Math.Min(maxFiles, fileList.Count - start);
             var builder = new SolidPackBuilder(options);
-            builder.AddFiles(group);
+            for (int i = 0; i < count; i++)
+            {
+                PackFile file = fileList[start + i];
+                builder.AddFile(file);
+                string path = PathNormalizer.Normalize(file.VirtualPath);
+                if (!paths.Add(path))
+                    throw new PackException(PackError.DuplicatePath, $"Duplicate file path: {path}");
+            }
             var container = builder.Build();
 
             result.Packs.Add(container);
@@ -111,14 +125,27 @@ public static class Packer
             {
                 result.FileToPackMap[path] = result.Packs.Count - 1;
             }
+            start += count;
         }
 
-        result.CompressionRatio = result.TotalFilesPacked > 0
+        result.CompressionRatio = result.TotalOriginalSize > 0
             ? 1.0 - ((double)result.TotalPackedSize) / result.TotalOriginalSize
             : 0;
 
         return result;
     }
+
+#pragma warning disable CS1591
+    public static byte[] PackToFile(IEnumerable<(string VirtualPath, string FilePath)> files, string outputPath,
+        PackOptions options = null)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        var builder = new SolidPackBuilder(options);
+        foreach (var (virtualPath, filePath) in files)
+            builder.AddFile(virtualPath, filePath);
+        return builder.BuildToFile(outputPath);
+    }
+#pragma warning restore CS1591
 
     /// <summary>
     /// Extracts all files from a SolidPack archive.
@@ -195,10 +222,39 @@ public static class Packer
         PackOptions options = null
     )
     {
-        options ??= new PackOptions();
+        using var reader = new SolidPackReader(existingPackData, key, options?.CaseSensitive == true);
+        var sources = filesToAdd?.Select(file => new UpdateSource(file?.VirtualPath, file?.Data, null));
+        var update = PrepareUpdate(reader, sources, filesToRemove, options, default);
+        var pack = update.Builder.Build();
 
-        var unpack = Unpack(existingPackData, key);
-        var fileDict = unpack.Files.ToDictionary(f => f.VirtualPath);
+        return new UpdateResult
+        {
+            Data = pack.Data,
+            Key = pack.Key,
+            AddedFiles = update.Added,
+            RemovedFiles = update.Removed,
+            UpdatedFiles = update.Updated
+        };
+    }
+
+    internal readonly record struct UpdateSource(string VirtualPath, byte[] Data, string FilePath);
+
+    internal sealed record UpdatePlan(SolidPackBuilder Builder, int FileCount, List<string> Added,
+        List<string> Removed, List<string> Updated);
+
+    internal static UpdatePlan PrepareUpdate(SolidPackReader reader, IEnumerable<UpdateSource> filesToAdd,
+        IEnumerable<string> filesToRemove, PackOptions options, CancellationToken token)
+    {
+        PackOptions originalOptions = reader.GetOptions();
+        options ??= originalOptions;
+        var fileDict = new Dictionary<string, (string Path, UpdateSource? Replacement)>(
+            originalOptions.CaseSensitive ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+        foreach (var path in reader.ListFiles())
+        {
+            token.ThrowIfCancellationRequested();
+            fileDict.Add(PathNormalizer.Normalize(path), (path, null));
+        }
+
         var added = new List<string>();
         var removed = new List<string>();
         var updated = new List<string>();
@@ -207,55 +263,57 @@ public static class Packer
         {
             foreach (var path in filesToRemove)
             {
-                if (fileDict.Remove(path))
-                    removed.Add(path);
+                token.ThrowIfCancellationRequested();
+                if (fileDict.Remove(PathNormalizer.Normalize(path), out var file))
+                    removed.Add(file.Path);
             }
         }
 
-        foreach (var file in filesToAdd)
+        var changes = new HashSet<string>(fileDict.Comparer);
+        foreach (var file in filesToAdd ?? [])
         {
+            token.ThrowIfCancellationRequested();
+            if (file.Data == null && file.FilePath == null)
+                throw new PackException(PackError.FileReadFailed, "File and data are required.");
             string normalizedPath = PathNormalizer.Normalize(file.VirtualPath);
+            if (string.IsNullOrEmpty(normalizedPath))
+                throw new PackException(PackError.EmptyVirtualPath, "Virtual path cannot be empty.");
+            if (!changes.Add(normalizedPath))
+                throw new PackException(PackError.DuplicatePath, $"Duplicate file path: {normalizedPath}");
 
             if (fileDict.ContainsKey(normalizedPath))
                 updated.Add(normalizedPath);
             else
                 added.Add(normalizedPath);
 
-            fileDict[normalizedPath] = file;
+            fileDict[normalizedPath] = (normalizedPath, file);
         }
 
-        var packResult = Pack(fileDict.Values, options);
-
-        if (packResult.Packs.Count == 0)
-            throw new InvalidOperationException("Update resulted in no packs");
-
-        if (packResult.Packs.Count > 1)
+        if (fileDict.Count > options.MaxFilesPerPack)
             throw new InvalidOperationException(
-                $"Update resulted in {packResult.Packs.Count} packs. " +
-                $"This is not supported. Try increasing MaxFilesPerPack or reducing the number of files."
+                "The updated archive exceeds MaxFilesPerPack. Increase the limit or reduce the number of files."
             );
 
-        return new UpdateResult
+        var builder = new SolidPackBuilder(options);
+        bool reuseStored = options.Compression == originalOptions.Compression &&
+                           options.CompressionLevel == originalOptions.CompressionLevel &&
+                           options.AdaptiveCompression == originalOptions.AdaptiveCompression;
+        foreach (var (path, replacement) in fileDict.Values)
         {
-            Data = packResult.Packs[0].Data,
-            Key = packResult.Packs[0].Key,
-            AddedFiles = added,
-            RemovedFiles = removed,
-            UpdatedFiles = updated
-        };
-    }
-
-    private static List<List<PackFile>> SplitIntoGroups(List<PackFile> files, ushort maxPerGroup)
-    {
-        var groups = new List<List<PackFile>>();
-
-        for (int i = 0; i < files.Count; i += maxPerGroup)
-        {
-            var group = files.Skip(i).Take(maxPerGroup).ToList();
-            groups.Add(group);
+            token.ThrowIfCancellationRequested();
+            if (replacement is { } source)
+            {
+                if (source.FilePath != null)
+                    builder.AddFile(source.VirtualPath, source.FilePath);
+                else
+                    builder.AddFile(new PackFile { VirtualPath = source.VirtualPath, Data = source.Data });
+            }
+            else if (reuseStored)
+                builder.AddExistingFile(path, reader);
+            else
+                builder.AddFile(new PackFile { VirtualPath = path, Data = reader.ReadFile(path) });
         }
-
-        return groups;
+        return new UpdatePlan(builder, fileDict.Count, added, removed, updated);
     }
 
 
@@ -280,4 +338,14 @@ public static class Packer
     /// <returns><see langword="true"/> if the pack was loaded successfully; otherwise, <see langword="false"/>.</returns>
     public static bool TryLoadPack(string packPath, out SolidPackReader reader, out PackError error)
         => SolidPackReader.TryCreate(packPath, null, out reader, out error);
+
+#pragma warning disable CS1591
+    public static bool TryLoadPack(string packPath, byte[] key, out SolidPackReader reader, out PackError error,
+        out string errorMessage)
+        => SolidPackReader.TryCreate(packPath, key, out reader, out error, out errorMessage);
+
+    public static bool TryLoadPack(string packPath, out SolidPackReader reader, out PackError error,
+        out string errorMessage)
+        => SolidPackReader.TryCreate(packPath, null, out reader, out error, out errorMessage);
+#pragma warning restore CS1591
 }

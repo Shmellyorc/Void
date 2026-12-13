@@ -9,7 +9,7 @@ public class ExtractCommand
     [Option('o', "output", Required = true, HelpText = "Output directory")]
     public string OutputPath { get; set; }
 
-    [Option("key", HelpText = "Key file (required if encrypted)")]
+    [Option("key", HelpText = "Key file. Defaults to the matching .key file next to the pack.")]
     public string KeyPath { get; set; }
 
     [Option('v', "verbose", Default = false, HelpText = "Verbose output")]

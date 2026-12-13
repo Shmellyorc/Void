@@ -41,9 +41,10 @@ Common options:
 | `--content` | `-c` | Content directory to pack | Required |
 | `--output` | `-o` | Output directory for `.pack` and `.key` files | Required |
 | `--name` | `-n` | Base output name | `GameAssets` |
-| `--include` | `-i` | Comma-separated include patterns | All matched content |
-| `--exclude` | `-e` | Comma-separated exclude patterns | None |
+| `--include` | `-i` | Repeatable or comma-separated include patterns | All matched content |
+| `--exclude` | `-e` | Repeatable or comma-separated exclude patterns | None |
 | `--encrypt` |  | Enable encryption | `true` |
+| `--no-encrypt`, `--no-key` |  | Build an unencrypted pack | Off |
 | `--compress` |  | `None`, `Deflate`, or `Brotli` | `Deflate` |
 | `--adaptive` |  | Use adaptive compression | `true` |
 | `--max-files` |  | Maximum files per pack | `65535` |
@@ -75,7 +76,7 @@ Verify pack integrity:
 void-packer verify --pack Packs/GameAssets.pack
 ```
 
-Use `--key` to provide a key file explicitly when needed.
+For an encrypted pack, the CLI looks for a matching key next to it. For example, `Packs/GameAssets.pack` uses `Packs/GameAssets.key`. Use `--key` when the key is stored elsewhere or has a different name. This applies to `verify`, `list`, `extract`, and `update`.
 
 ### List
 
@@ -99,7 +100,7 @@ Extract all files from a pack:
 void-packer extract --pack Packs/GameAssets.pack -o Extracted/
 ```
 
-Use `--key` to provide a key file explicitly when needed.
+When an output file already exists, the terminal asks whether to overwrite it, skip it, overwrite all remaining conflicts of the same kind, or cancel.
 
 ### Update
 
@@ -112,7 +113,11 @@ void-packer update \
     --remove old/texture.png
 ```
 
-By default the existing pack is overwritten. Use `-o` / `--output` to write the updated pack elsewhere.
+By default, `update` writes `<name>.updated.pack` alongside the existing pack. Use `-o` / `--output` to choose a different new filename. The terminal shows progress during the rebuild, and Ctrl+C cancels it.
+
+### Overwriting build output
+
+In an interactive terminal, `build` asks before replacing a pack or its key. If you rebuild an encrypted pack with `--no-encrypt` or `--no-key`, the prompt explains that the new pack can be opened without a key and that the old matching key will be removed if you proceed.
 
 ## Encryption and Integrity
 
@@ -134,6 +139,8 @@ The pack system is intended to make casual extraction and unauthorized reuse mor
 For build scripts and CI, `--no-wait` prevents the tool from waiting for input after completion.
 
 Use `--no-color` when plain terminal output is preferred.
+
+When input or output is redirected, existing output files cause `build` and `extract` to fail. Use a new output path for unattended runs.
 
 ## Requirements
 
